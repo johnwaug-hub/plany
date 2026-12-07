@@ -37,3 +37,4 @@ upload-keystore*
 
 # Local signing keys (never commit)
 _keys/
+__pycache__/
