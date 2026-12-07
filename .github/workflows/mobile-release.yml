@@ -87,8 +87,6 @@ jobs:
     needs: check
     if: github.event_name == 'push' || inputs.platforms != 'android'
     runs-on: macos-15
-    env:
-      ASC_KEY_PATH: ${{ github.workspace }}/../AuthKey.p8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -97,9 +95,18 @@ jobs:
       - name: Sync web app into the native project (runs pod install)
         run: npm run cap:version && npx cap sync ios
       - name: Write App Store Connect API key
-        run: echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+        run: |
+          # xcodebuild wants an absolute path named AuthKey_<KEYID>.p8
+          mkdir -p "$RUNNER_TEMP/private_keys"
+          KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s' "$ASC_KEY_P8_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEY_PATH"
+          if ! grep -q 'BEGIN PRIVATE KEY' "$KEY_PATH"; then
+            echo "::error::ASC_KEY_P8_BASE64 did not decode to a .p8 private key. Re-create the secret from the AuthKey .p8 file."; exit 1
+          fi
+          echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
         env:
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       - name: Archive
         working-directory: ios/App
         run: |
