@@ -99,9 +99,14 @@ jobs:
           # xcodebuild wants an absolute path named AuthKey_<KEYID>.p8
           mkdir -p "$RUNNER_TEMP/private_keys"
           KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_${ASC_KEY_ID}.p8"
-          printf '%s' "$ASC_KEY_P8_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEY_PATH"
+          # Accept either the raw .p8 text or its base64 encoding.
+          if printf '%s' "$ASC_KEY_P8_BASE64" | grep -q 'BEGIN PRIVATE KEY'; then
+            printf '%s\n' "$ASC_KEY_P8_BASE64" | tr -d '\r' > "$KEY_PATH"
+          else
+            printf '%s' "$ASC_KEY_P8_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEY_PATH" || true
+          fi
           if ! grep -q 'BEGIN PRIVATE KEY' "$KEY_PATH"; then
-            echo "::error::ASC_KEY_P8_BASE64 did not decode to a .p8 private key. Re-create the secret from the AuthKey .p8 file."; exit 1
+            echo "::error::ASC_KEY_P8_BASE64 did not decode to a .p8 private key. Re-create the secret: paste the full text of AuthKey_<KEYID>.p8 (or its base64)."; exit 1
           fi
           echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
         env:
