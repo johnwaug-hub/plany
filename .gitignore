@@ -34,3 +34,6 @@ pnpm-lock.yaml
 *.mobileprovision
 *play*service*.json
 upload-keystore*
+
+# Local signing keys (never commit)
+_keys/
