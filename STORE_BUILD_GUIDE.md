@@ -1,4 +1,7 @@
 # Plany — App Store Build Guide
+
+> **Store uploads are automated now.** See `MOBILE_RELEASE.md`: `npm run release` deploys hosting and tags the version, and GitHub Actions uploads Android to Play internal testing and iOS to TestFlight. This guide covers manual builds only.
+
 ## Capacitor 6 · Android & iOS
 
 ---

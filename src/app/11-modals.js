@@ -215,6 +215,16 @@ function topOpenModal() {
 // they chose to keep editing.
 async function dismissModal(modal) {
     if (!modal) return true;
+    // v6.9.5: the Sub Day packet has no Save button (it saves on Mark / Print),
+    // so closing it saves the edits instead of offering only "discard".
+    if (modal.id === 'sub-day-modal' && modal.dataset.dirty === '1') {
+        await saveSubDay({ quiet: true });
+        if (modal.dataset.dirty === '') showToast('✅ Sub Day packet saved');
+        else if (!(await planyConfirm('Could not save this packet. Close anyway and lose your edits?', { okText: 'Close anyway', cancelText: 'Keep editing', danger: true }))) return false;
+        modal.dataset.dirty = '';
+        closeModal(modal);
+        return true;
+    }
     if (modal.dataset.dirty === '1' && !(await planyConfirm('You have unsaved changes. Close without saving?', { okText: 'Discard changes', cancelText: 'Keep editing', danger: true }))) return false;
     modal.dataset.dirty = '';
     closeModal(modal);

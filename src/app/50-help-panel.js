@@ -170,8 +170,7 @@ const HELP_SECTIONS = [
         steps: [
             '<strong>📷 Scan &amp; Import</strong> — snap a photo of a schedule, lesson plan, or district calendar and Plany turns it into real classes and events.',
             '<strong>📝 Quiz &amp; Rubric Generator</strong> — create printable quizzes and rubrics on any topic in seconds.',
-            '<strong>📰 Newsletters</strong> — from the Year or Week view, tap <strong>Newsletter</strong> to generate a parent-friendly summary of what’s coming up.',
-            '<strong>Student Work Packets</strong> — build a packet of tailored student work from your lessons and curriculum, printable straight from the Sub Day or Day view.'
+            '<strong>📰 Newsletters</strong> — from the Year or Week view, tap <strong>Newsletter</strong> to generate a parent-friendly summary of what’s coming up.'
         ],
         tip: { type: 'tip', text: 'All of these need your AI key set up first — see “Turn On the AI Features” above.' }
     },

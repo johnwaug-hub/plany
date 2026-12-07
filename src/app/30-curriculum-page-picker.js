@@ -97,7 +97,7 @@ async function persistPickedPages(scope, storeKey) {
         subDays[dateStr] = { ...subDays[dateStr], workPicks };
     } catch (e) {
         console.warn('persistPickedPages:', e.message);
-        showToast('⚠️ Pages picked, but not saved to your account yet — press Save.');
+        showToast('⚠️ Pages picked, but not saved to your account yet — click Print Plan to save.');
     }
 }
 
@@ -113,7 +113,9 @@ async function openPagePicker(slotKey, scope = 'sub', dow = null) {
     const subject = cls?.subject || '';
     const clsName = cls?.name || 'Class';
 
-    _ppCtx = { scope, slotKey, storeKey, resourceId: null, numPages: 0, selected: new Set() };
+    // v6.10.0: stop the previous session's preview drawing and free its PDF.
+    try { _ppCtx.observer?.disconnect(); _ppCtx.pdf?.destroy(); } catch (_) {}
+    _ppCtx = { scope, slotKey, storeKey, resourceId: null, numPages: 0, selected: new Set(), runId: (_ppCtx.runId || 0) + 1 };
     document.getElementById('pp-title').textContent = '📄 Pick Pages · ' + clsName;
 
     const sel = document.getElementById('pp-resource-select');
@@ -144,10 +146,28 @@ async function openPagePicker(slotKey, scope = 'sub', dow = null) {
     updatePpCount();
 }
 
-// Render a chosen resource's pages as tappable thumbnails
+// v6.10.0: PDF bytes are kept for the session so re-opening the picker or
+// downloading the pages PDF doesn't download the same file again.
+const _pdfBytesCache = new Map();   // resourceId -> ArrayBuffer
+async function getPdfBytes(doc) {
+    if (_pdfBytesCache.has(doc.id)) return _pdfBytesCache.get(doc.id);
+    const resp = await fetch(doc.storageUrl);
+    if (!resp.ok) throw new Error('could not fetch file');
+    const buf = await resp.arrayBuffer();
+    if (_pdfBytesCache.size >= 6) _pdfBytesCache.delete(_pdfBytesCache.keys().next().value);
+    _pdfBytesCache.set(doc.id, buf);
+    return buf;
+}
+
+// Show a chosen resource's pages as tappable tiles. v6.10.0: every page's
+// tile appears at once (numbered and selectable right away); the preview
+// image is drawn only when the tile scrolls into view, one at a time.
 async function pagePickerLoadResource(resourceId) {
     await Promise.all([ensureLib('pdfjs')]);
-    if (!resourceId) { document.getElementById('pp-thumbs').innerHTML = ''; return; }
+    const thumbs = document.getElementById('pp-thumbs');
+    const status = document.getElementById('pp-status');
+    try { _ppCtx.observer?.disconnect(); } catch (_) {}
+    if (!resourceId) { thumbs.innerHTML = ''; return; }
     const doc = curriculumDocs.find(d => d.id === resourceId);
     if (!doc || !doc.storageUrl) { showToast('That resource has no viewable file.'); return; }
     _ppCtx.resourceId = resourceId;
@@ -156,57 +176,81 @@ async function pagePickerLoadResource(resourceId) {
     const existing = (_ppStore(_ppCtx.scope)[_ppCtx.storeKey] || []).find(s => s.resourceId === resourceId);
     _ppCtx.selected = new Set(existing?.pages || []);
 
-    const thumbs = document.getElementById('pp-thumbs');
-    const status = document.getElementById('pp-status');
     thumbs.innerHTML = '';
-    status.textContent = 'Loading pages…';
+    status.textContent = 'Opening PDF…';
+    const runId = (_ppCtx.runId = (_ppCtx.runId || 0) + 1);
 
     try {
         if (typeof initPdfWorker === 'function') initPdfWorker();
-        const resp = await fetch(doc.storageUrl);
-        if (!resp.ok) throw new Error('could not fetch file');
-        const buf = await resp.arrayBuffer();
-        // v6.5.0: free the previous PDF, and stop an older render loop if the
-        // teacher switched resources mid-way (thumbnails used to mix).
-        const runId = (_ppCtx.runId = (_ppCtx.runId || 0) + 1);
+        const buf = await getPdfBytes(doc);
+        if (runId !== _ppCtx.runId) return;
         try { _ppCtx.pdf?.destroy(); } catch (_) {}
-        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf.slice(0)), isEvalSupported: false }).promise;
         if (runId !== _ppCtx.runId) { pdf.destroy(); return; }
         _ppCtx.pdf = pdf;
         _ppCtx.numPages = pdf.numPages;
-        const cap = Math.min(pdf.numPages, 300); // safety ceiling only
-        for (let p = 1; p <= cap; p++) {
-            if (runId !== _ppCtx.runId) return;
-            status.textContent = `Rendering pages… ${p} / ${cap}`;
-            try {
-                const page = await pdf.getPage(p);
-                const viewport = page.getViewport({ scale: 0.5 });
-                const canvas = document.createElement('canvas');
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
-                await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-                const url = canvas.toDataURL('image/jpeg', 0.7);
-                const div = document.createElement('div');
-                div.className = 'pp-thumb' + (_ppCtx.selected.has(p) ? ' selected' : '');
-                div.dataset.page = p;
-                div.innerHTML = `<img src="${url}" alt="page ${p}"><div class="pp-thumb-num">${p}</div><div class="pp-thumb-check">✓</div>`;
-                div.onclick = () => togglePpThumb(div);
-                thumbs.appendChild(div);
-            } catch (pageErr) {
-                // A single bad page must NOT stop the rest — add a selectable placeholder.
-                console.warn('page render failed:', p, pageErr.message);
-                const div = document.createElement('div');
-                div.className = 'pp-thumb pp-thumb-failed' + (_ppCtx.selected.has(p) ? ' selected' : '');
-                div.dataset.page = p;
-                div.innerHTML = `<div class="pp-thumb-fail">Page ${p}<span>preview unavailable</span></div><div class="pp-thumb-num">${p}</div><div class="pp-thumb-check">✓</div>`;
-                div.onclick = () => togglePpThumb(div);
-                thumbs.appendChild(div);
-            }
+
+        // Page shape from page 1, so empty tiles are the right size.
+        let ratio = '8.5 / 11';
+        try { const v = (await pdf.getPage(1)).getViewport({ scale: 1 }); ratio = `${v.width} / ${v.height}`; } catch (_) {}
+
+        const frag = document.createDocumentFragment();
+        for (let p = 1; p <= pdf.numPages; p++) {
+            const div = document.createElement('div');
+            div.className = 'pp-thumb pp-thumb-pending' + (_ppCtx.selected.has(p) ? ' selected' : '');
+            div.dataset.page = p;
+            div.style.aspectRatio = ratio;
+            div.innerHTML = `<div class="pp-thumb-num">${p}</div><div class="pp-thumb-check">✓</div>`;
+            div.onclick = () => togglePpThumb(div);
+            frag.appendChild(div);
         }
-        status.textContent = pdf.numPages > cap
-            ? `Showing first ${cap} of ${pdf.numPages} pages. Tap pages to select.`
-            : `${pdf.numPages} page${pdf.numPages !== 1 ? 's' : ''}. Tap pages to select.`;
+        thumbs.appendChild(frag);
+        status.textContent = `${pdf.numPages} page${pdf.numPages !== 1 ? 's' : ''}. Tap pages to select.`;
         updatePpCount();
+
+        // Draw previews as tiles come into view, one at a time.
+        const queue = [];
+        let busy = false;
+        const pump = async () => {
+            if (busy) return;
+            busy = true;
+            while (queue.length && runId === _ppCtx.runId) {
+                const div = queue.shift();
+                const p = parseInt(div.dataset.page, 10);
+                try {
+                    const page = await pdf.getPage(p);
+                    const viewport = page.getViewport({ scale: 0.5 });
+                    const canvas = document.createElement('canvas');
+                    canvas.width = viewport.width;
+                    canvas.height = viewport.height;
+                    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+                    if (runId !== _ppCtx.runId) break;
+                    const img = document.createElement('img');
+                    img.alt = 'page ' + p;
+                    img.src = canvas.toDataURL('image/jpeg', 0.7);
+                    div.prepend(img);
+                    div.classList.remove('pp-thumb-pending');
+                    div.style.aspectRatio = '';
+                } catch (pageErr) {
+                    console.warn('page render failed:', p, pageErr.message);
+                    div.classList.remove('pp-thumb-pending');
+                    div.classList.add('pp-thumb-failed');
+                    div.insertAdjacentHTML('afterbegin', `<div class="pp-thumb-fail">Page ${p}<span>preview unavailable</span></div>`);
+                }
+            }
+            busy = false;
+        };
+        const root = document.querySelector('#page-picker-modal .pp-body');
+        const obs = new IntersectionObserver(entries => {
+            entries.forEach(e => {
+                if (!e.isIntersecting) return;
+                obs.unobserve(e.target);
+                queue.push(e.target);
+            });
+            pump();
+        }, { root, rootMargin: '400px 0px' });
+        _ppCtx.observer = obs;
+        thumbs.querySelectorAll('.pp-thumb').forEach(d => obs.observe(d));
     } catch (e) {
         console.error('pagePickerLoadResource:', e);
         status.textContent = '❌ Could not load this PDF (' + (e.message || 'error') + ').';
@@ -294,7 +338,7 @@ async function printSubDayPickedPages(dateStr) {
         const sel = subWorkPages[slotKey] || [];
         if (sel.length) groups.push({ className: cls.name, sel });
     });
-    printPickedPagesPacket(groups, `Student Work — ${date.toLocaleDateString('en-US')}`);
+    printPickedPagesPacket(groups, `Student Work ${dateStr}`);
 }
 
 // Print arbitrary HTML via a hidden iframe (fallback when window.open is
@@ -334,63 +378,70 @@ function printHtmlViaIframe(html) {
     setTimeout(() => { try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch (e) {} }, 600);
 }
 
-// Shared: render hand-picked pages (groups = [{className, sel:[{resourceId,pages}]}]) to a print window.
+// Shared: build ONE PDF of the hand-picked pages (groups = [{className,
+// sel:[{resourceId,pages}]}]) and download it. v6.10.0: the real pages are
+// copied straight out of the original PDFs (sharp, and fast) instead of being
+// redrawn as pictures and sent to a print window. A PDF that can't be copied
+// (damaged or locked) falls back to picture pages for just that file.
 async function printPickedPagesPacket(groups, title) {
     if (!groups || groups.length === 0) {
         showToast('No pages picked yet — use “➕ Pick pages” under a class.');
         return;
     }
-    const win = window.open('', '_blank');
-    if (win) {
-        win.document.write('<!DOCTYPE html><body style="font-family:Segoe UI,Arial,sans-serif;padding:48px;color:#666;">📄 Rendering your selected pages…</body>');
-        win.document.close();
-    }
     showLoading();
     const lt = document.querySelector('.loading-text');
-    if (lt) lt.textContent = 'Rendering selected pages…';
-
+    if (lt) lt.textContent = 'Building your pages PDF…';
     try {
-        let body = '';
+        await ensureLib('pdflib');
+        const { PDFDocument } = PDFLib;
+        const out = await PDFDocument.create();
+        out.setTitle(title);
+        let added = 0, skipped = 0;
         for (const g of groups) {
             for (const s of g.sel) {
                 const doc = curriculumDocs.find(d => d.id === s.resourceId);
-                if (!doc || !doc.storageUrl) continue;
-                const imgs = await renderPdfPagesByNumber(doc.storageUrl, s.pages);
-                imgs.forEach((src, i) => {
-                    body += `<div class="pk-page"><img src="${src}"></div>`;
-                });
+                if (!doc || !doc.storageUrl) { skipped += (s.pages || []).length; continue; }
+                let buf;
+                try { buf = await getPdfBytes(doc); } catch (e) { skipped += (s.pages || []).length; continue; }
+                try {
+                    const src = await PDFDocument.load(buf.slice(0), { ignoreEncryption: true });
+                    const idx = (s.pages || []).filter(p => p >= 1 && p <= src.getPageCount()).map(p => p - 1);
+                    const copied = await out.copyPages(src, idx);
+                    copied.forEach(pg => out.addPage(pg));
+                    added += copied.length;
+                    skipped += (s.pages || []).length - idx.length;
+                } catch (copyErr) {
+                    console.warn('copyPages failed, using picture pages for', doc.name, copyErr.message);
+                    const imgs = await renderPdfPagesByNumber(doc.storageUrl, s.pages || []);
+                    for (const dataUrl of imgs) {
+                        const jpg = await out.embedJpg(dataUrl);
+                        const page = out.addPage([612, 792]);   // US Letter
+                        const sc = Math.min(612 / jpg.width, 792 / jpg.height);
+                        const w = jpg.width * sc, h = jpg.height * sc;
+                        page.drawImage(jpg, { x: (612 - w) / 2, y: (792 - h) / 2, width: w, height: h });
+                        added++;
+                    }
+                    skipped += (s.pages || []).length - imgs.length;
+                }
             }
         }
-        if (!body) { showToast('Could not render the selected pages.'); if (win) win.close(); return; }
-        const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${title}</title>
-        <style>
-          * { box-sizing:border-box; margin:0; padding:0; }
-          html, body { margin:0; padding:0; }
-          @page { margin:0; }
-          .pk-page { page-break-after:always; page-break-inside:avoid; text-align:center; line-height:0; }
-          .pk-page:last-child { page-break-after:auto; }
-          /* Fit each worksheet within a single page in BOTH dimensions so it
-             never overflows onto a second (near-blank) page. */
-          .pk-page img { display:inline-block; width:auto; height:auto; max-width:100%; max-height:100vh; vertical-align:top; }
-        </style></head><body>${body}</body></html>`;
-        if (win) {
-            win.document.open();
-            win.document.write(html);
-            win.document.close();
-            // Images are inline base64, so don't wait on onload (it may have
-            // already fired for the placeholder doc) — print after a short beat.
-            setTimeout(() => { try { win.focus(); win.print(); } catch (e) {} }, 500);
-        } else {
-            // Pop-up blocked (common in the desktop app) — print via hidden iframe.
-            printHtmlViaIframe(html);
-        }
+        if (!added) { showToast('Could not get any of the picked pages from their PDFs.'); return; }
+        const bytes = await out.save();
+        const blob = new Blob([bytes], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (title || 'Student Work').replace(/[\\/:*?"<>|]+/g, '-').trim() + '.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        showToast(`⬇️ Downloaded ${added} page${added !== 1 ? 's' : ''}` + (skipped ? ` (${skipped} couldn't be found)` : ''));
     } catch (e) {
         console.error('printPickedPagesPacket:', e);
-        showToast('❌ Could not build the packet: ' + (e.message || 'error'));
-        if (win) win.close();
+        showToast('❌ Could not build the pages PDF: ' + (e.message || 'error'));
     } finally {
         hideLoading();
     }
 }
-
 

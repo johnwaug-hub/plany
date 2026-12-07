@@ -129,11 +129,16 @@ async function saveSubDayDefaults() {
     const classData = {};
     document.querySelectorAll('#sub-schedule-blocks .sub-class-block').forEach(block => {
         const classId = block.dataset.classId;
-        classData[classId] = {
+        const slotKey = block.dataset.slotKey || classId;
+        const vals = {
             instructions: block.querySelector('.sub-class-instructions')?.value || '',
             materials:    block.querySelector('.sub-class-materials')?.value || '',
             notes:        block.querySelector('.sub-class-notes')?.value || ''
         };
+        // v6.9.6: a class that meets more than once a day (Session 1/2) keeps a
+        // default per session; the class-level default is its first session.
+        if (slotKey !== classId) classData[slotKey] = vals;
+        if (!classData[classId]) classData[classId] = vals;
     });
 
     try {
@@ -142,6 +147,52 @@ async function saveSubDayDefaults() {
         await userSettings.doc('subClassDefaults').set(classData, { merge: true });
         subDayDefaults   = { ...data };
         subClassDefaults = { ...subClassDefaults, ...classData };
+
+        // v6.9.3 -- a day that already has a saved packet loads that packet's
+        // own copy of these fields, so saving defaults alone left the open day
+        // (and other upcoming sub days) showing the old Student Alerts etc.
+        // Save the open day's packet too, and copy the defaults into every
+        // upcoming saved packet (v6.9.4 -- Save as Defaults applies to all
+        // upcoming sub days; edit a single day afterward to customize it).
+        const openDate = document.getElementById('sub-day-modal')?.dataset.date;
+        if (openDate && subDays[openDate]) await saveSubDay({ quiet: true });
+        else { const m = document.getElementById('sub-day-modal'); if (m) m.dataset.dirty = ''; }
+        const today = formatDate(new Date());
+        const yearPath = getYearPath();
+        let updatedDays = 0;
+        for (const [ds, pkt] of Object.entries(subDays)) {
+            if (ds === openDate || ds < today || !pkt) continue;
+            const upd = {};
+            SUB_DEFAULT_FIELDS.forEach(id => {
+                if (data[id] !== undefined && pkt[id] !== data[id]) upd[id] = data[id];
+            });
+            // Per-class sub instructions / materials / notes (v6.9.6)
+            Object.entries(pkt.classInstructions || {}).forEach(([k, ci]) => {
+                const cid = Object.keys(classData).find(c => k === c || k.startsWith(c + '_'));
+                const d = classData[k] || (cid && classData[cid]);
+                if (!d || !ci) return;
+                if (ci.instructions === d.instructions && ci.materials === d.materials && ci.notes === d.notes) return;
+                if (!upd.classInstructions) upd.classInstructions = {};
+                upd.classInstructions[k] = { instructions: d.instructions, materials: d.materials, notes: d.notes };
+            });
+            if (!Object.keys(upd).length) continue;
+            try {
+                await yearPath.collection('subDays').doc(ds).set(upd, { merge: true });
+                const merged = { ...pkt, ...upd };
+                if (upd.classInstructions) {
+                    merged.classInstructions = { ...(pkt.classInstructions || {}) };
+                    Object.entries(upd.classInstructions).forEach(([k, v]) => {
+                        merged.classInstructions[k] = { ...(pkt.classInstructions?.[k] || {}), ...v };
+                    });
+                }
+                subDays[ds] = merged;
+                updatedDays++;
+            } catch (e) { console.warn('Could not update sub day ' + ds + ' with new defaults:', e); }
+        }
+        if (updatedDays) {
+            showToast(`✅ Defaults saved and applied to ${updatedDays} upcoming sub day${updatedDays === 1 ? '' : 's'}.`);
+            return;
+        }
         showToast('✅ Defaults saved! Every new Sub Day packet will pre-fill with these values.');
     } catch (e) {
         console.error('Save defaults error:', e);
@@ -150,47 +201,11 @@ async function saveSubDayDefaults() {
 }
 
 // Open sub day modal for a given date
-function updatePacketBadge(dateStr) {
-    const badge = document.getElementById('sub-packet-badge');
-    if (!badge) return;
-    const has = !!subDays[dateStr]?.generatedPacket;
-    badge.classList.remove('hidden', 'has-packet', 'no-packet');
-    if (has) {
-        badge.classList.add('has-packet');
-        badge.textContent = '✓ Student Packet Ready';
-    } else {
-        badge.classList.add('no-packet');
-        badge.textContent = '○ No Packet Yet';
-    }
-}
-
-// Wire up the AI Student Work Packet section (toggle, generate button, and
-// the modal's footer action buttons) each time the Sub Day modal opens.
-// Uses .onclick/.onchange (not addEventListener) so re-opening the modal for
-// a different date never stacks duplicate handlers from the previous date.
+// Wire up the Sub Day modal's buttons each time it opens. Uses .onclick /
+// .onchange (not addEventListener) so re-opening the modal for a different
+// date never stacks duplicate handlers from the previous date.
 function initPacketGenerator(dateStr) {
-    const toggle   = document.getElementById('sub-create-student-work');
-    const options   = document.getElementById('sub-ai-options');
-    const statusEl  = document.getElementById('sub-ai-status');
-    const stickyEl  = document.getElementById('sub-ai-sticky-status');
-    const genBtn    = document.getElementById('sub-ai-generate-btn');
-    const styleEl   = document.getElementById('sub-ai-style');
-    const instrEl   = document.getElementById('sub-ai-instructions');
     const markedToggle = document.getElementById('sub-day-marked-toggle');
-
-    if (statusEl) statusEl.textContent = '';
-    if (stickyEl) { stickyEl.textContent = ''; stickyEl.classList.add('hidden'); }
-
-    const saved = subDays[dateStr] || {};
-    if (toggle) {
-        toggle.checked = saved.createStudentWork === true;
-        options?.classList.toggle('hidden', !toggle.checked);
-        toggle.onchange = () => options?.classList.toggle('hidden', !toggle.checked);
-    }
-    if (styleEl) styleEl.value = saved.aiStyle || 'mixed';
-    if (instrEl) instrEl.value = saved.aiInstructions || '';
-
-    if (genBtn) genBtn.onclick = () => generateSubDayStudentPacket(dateStr);
 
     // Save immediately whenever the sub-day flag itself is toggled, so it's
     // never lost even if the teacher closes the modal without printing.
@@ -201,9 +216,6 @@ function initPacketGenerator(dateStr) {
 
     const printPlanBtn = document.getElementById('sub-day-print-btn');
     if (printPlanBtn) printPlanBtn.onclick = async () => { await saveSubDay(); printSubPacket(); };
-
-    const printWorkBtn = document.getElementById('sub-day-student-work-btn');
-    if (printWorkBtn) printWorkBtn.onclick = () => printSubDayStudentWork(dateStr);
 
     const pickedPagesBtn = document.getElementById('sub-day-picked-pages-btn');
     if (pickedPagesBtn) pickedPagesBtn.onclick = () => printSubDayPickedPages(dateStr);
@@ -256,9 +268,6 @@ function openSubDayModal(dateStr, opts) {
     const markedToggle = document.getElementById('sub-day-marked-toggle');
     if (markedToggle) markedToggle.checked = subDays[dateStr]?.isSubDay === true;
     delete document.getElementById('sub-day-modal').dataset.forceSubDay;
-
-    // Show packet exists / not exists badge
-    updatePacketBadge(dateStr);
 
     document.getElementById('sub-day-modal').classList.remove('hidden');
 }
@@ -339,7 +348,7 @@ function buildSubScheduleBlocks(dateStr, saved) {
         const timeStr = slot ? formatTimeSlot(slot) : buildTimeStr(cls, dayKey);
         const sessionLabel = slotCount > 1 ? ` · Session ${si + 1}` : '';
         const savedInstructions = saved?.classInstructions?.[slotKey];
-        const classDefault      = subClassDefaults[cls.id] || {};
+        const classDefault      = subClassDefaults[slotKey] || subClassDefaults[cls.id] || {};
         const lesson = findLessonForSlot(dayLessons, cls.id, si);
         const lessonText = lesson
             ? `Lesson: ${lesson.title || ''}${lesson.objectives ? '\nObjectives: ' + lesson.objectives : ''}${lesson.activities ? '\nActivities: ' + lesson.activities : ''}${lesson.materials ? '\nMaterials: ' + lesson.materials : ''}`
@@ -391,22 +400,15 @@ function buildSubScheduleBlocks(dateStr, saved) {
               }).join('')
             : '<span style="font-size:0.78rem;color:var(--text-muted);">No tech tools added yet — add them in Settings → Classroom Technology</span>';
 
-        const savedIncluded = savedInstructions?.included !== false; // default true
 
         return `
-        <div class="sub-class-block${savedIncluded ? '' : ' excluded'}" data-class-id="${cls.id}" data-slot-key="${slotKey}" style="border-left: 4px solid ${cls.color || '#FF6B9D'}">
+        <div class="sub-class-block" data-class-id="${cls.id}" data-slot-key="${slotKey}" style="border-left: 4px solid ${cls.color || '#FF6B9D'}">
             <div class="sub-class-block-header">
                 <div class="sub-class-block-color-dot" style="background:${cls.color || '#FF6B9D'}"></div>
                 <div class="sub-class-block-title">
                     <strong>${escHtml(cls.name)}${sessionLabel}</strong>
                     <span class="sub-class-time">${timeStr}${cls.room ? ' · ' + escHtml(cls.room) : ''}</span>
                 </div>
-                <label class="sub-class-include-label" title="Include this class when generating the AI Student Work Packet">
-                    <input type="checkbox" class="sub-class-include" data-class-id="${cls.id}"
-                        ${savedIncluded ? 'checked' : ''}
-                        onchange="toggleSubClassInclude(this)">
-                    <span>📝 AI work</span>
-                </label>
             </div>
             <div class="sub-lesson-row">
                 ${lessonBadge}
@@ -467,17 +469,6 @@ function buildSubScheduleBlocks(dateStr, saved) {
     }).join('');
 }
 
-// Toggle a class block's included/excluded state
-function toggleSubClassInclude(checkbox) {
-    const block = checkbox.closest('.sub-class-block');
-    if (!block) return;
-    if (checkbox.checked) {
-        block.classList.remove('excluded');
-    } else {
-        block.classList.add('excluded');
-    }
-}
-
 // Collect all form values into a data object
 function collectSubDayData(dateStr) {
     const data = { date: dateStr };
@@ -505,9 +496,7 @@ function collectSubDayData(dateStr) {
         const activePills = Array.from(block.querySelectorAll('.tech-pill-active'));
         const approvedToolIds = activePills.map(p => p.dataset.toolId);
         const approvedTools = approvedToolIds.map(id => techTools.find(t => t.id === id)).filter(Boolean);
-        const includeCheckbox = block.querySelector('.sub-class-include');
         data.classInstructions[slotKey] = {
-            included:     includeCheckbox ? includeCheckbox.checked : true,
             instructions: block.querySelector('.sub-class-instructions')?.value || '',
             materials:    block.querySelector('.sub-class-materials')?.value || '',
             notes:        block.querySelector('.sub-class-notes')?.value || '',
@@ -595,13 +584,7 @@ async function saveSubDay(opts) {
     const isSubDay = document.getElementById('sub-day-marked-toggle')?.checked === true;
     const data = collectSubDayData(dateStr);
     data.isSubDay = isSubDay;
-    data.createStudentWork = document.getElementById('sub-create-student-work')?.checked === true;
     data.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
-
-    // Preserve any generated packet already in memory
-    if (subDays[dateStr]?.generatedPacket && !data.generatedPacket) {
-        data.generatedPacket = subDays[dateStr].generatedPacket;
-    }
 
     // Strip undefined values — Firestore rejects them and silently skips the write
     const cleanData = JSON.parse(JSON.stringify(data, (k, v) => v === undefined ? null : v));
@@ -612,6 +595,7 @@ async function saveSubDay(opts) {
         // so the toggle always persists even if other fields fail validation
         await yearPath.collection('subDays').doc(dateStr).set(cleanData, { merge: true });
         subDays[dateStr] = { ...subDays[dateStr], ...cleanData };
+        modal.dataset.dirty = '';
         renderCalendar();
         if (typeof renderDayView === 'function' && !document.getElementById('day-view')?.classList.contains('hidden')) renderDayView();
         if (!quiet) showToast(opts && opts.toggled
@@ -837,9 +821,6 @@ ${data['sub-extras'] ? `<div class="print-section">
   <span>Thank you for being here today! 💙</span>
 </div>
 
-${subDays[dateStr] && subDays[dateStr].generatedPacket
-    ? '<div style="page-break-before:always;"><style>'      + 'table{display:block!important;width:100%!important;}'      + 'tr{display:block!important;width:100%!important;}'      + 'td{display:block!important;width:100%!important;border:none!important;padding:0!important;}'      + '[style*="page-break-before"]{page-break-before:always!important;break-before:page!important;}'      + 'p,li{page-break-inside:avoid;}'      + '</style>' + subDays[dateStr].generatedPacket + '</div>'
-    : ''}
 
 </body>
 </html>`;
@@ -858,147 +839,6 @@ ${subDays[dateStr] && subDays[dateStr].generatedPacket
             win.print();
         }, 400);
     };
-}
-
-// Build the AI Student Work Packet for a sub day: one activity set per
-// scheduled class, using that class's lesson (if any) and typed sub
-// instructions as context. Streams into the modal's status area, then
-// saves the finished HTML onto subDays[dateStr].generatedPacket so it's
-// available both from "Print Student Work" and embedded in the full plan.
-async function generateSubDayStudentPacket(dateStr) {
-    const statusEl = document.getElementById('sub-ai-status');
-    const stickyEl = document.getElementById('sub-ai-sticky-status');
-    const genBtn   = document.getElementById('sub-ai-generate-btn');
-    const styleEl  = document.getElementById('sub-ai-style');
-    const instrEl  = document.getElementById('sub-ai-instructions');
-    const printWorkBtn = document.getElementById('sub-day-student-work-btn');
-
-    if (!hasEffectiveAiKey()) { showToast('Add your AI API key in Settings first.'); return; }
-
-    const date = new Date(dateStr + 'T00:00:00');
-    const dayNames = ['sun','mon','tue','wed','thu','fri','sat'];
-    const dayKey = dayNames[date.getDay()];
-    const dayClasses = classes.filter(cls => cls.schedule && cls.schedule[dayKey] && isClassActiveOnDate(cls, dateStr) && cls.type !== 'activity');
-    const classSlots = getSortedClassSlots(dayClasses, dayKey);
-    const dayLessons = lessons.filter(l => l.date === dateStr);
-    const formData = collectSubDayData(dateStr);
-
-    if (classSlots.length === 0) {
-        showToast('No classes scheduled this day — nothing to generate a packet for.');
-        return;
-    }
-
-    const styleLabel = {
-        worksheets: 'worksheets and practice problems',
-        activities: 'hands-on activities and games',
-        mixed: '2 activities per class period, each roughly one full printed page',
-        reading: 'a short reading passage with comprehension questions'
-    }[styleEl?.value] || '2 activities per class period';
-    const grade = userProfile.grade ? formatGrade(userProfile.grade) : '1st Grade';
-    const specialInstructions = instrEl?.value.trim() || '';
-
-    // v6.2.0: honour the per-class "📝 AI work" checkbox -- unchecked
-    // classes used to get activities anyway.
-    const includedSlots = classSlots.filter(({ cls, slotIndex: si, slotCount }) => {
-        const slotKey = slotCount > 1 ? `${cls.id}_${si}` : cls.id;
-        return formData.classInstructions?.[slotKey]?.included !== false;
-    });
-    if (includedSlots.length === 0) {
-        showToast('Every class is unchecked for AI work — tick at least one "📝 AI work" box.');
-        return;
-    }
-
-    const classContext = includedSlots.map(({ cls, slotIndex: si, slotCount }) => {
-        const slotKey = slotCount > 1 ? `${cls.id}_${si}` : cls.id;
-        const lesson = findLessonForSlot(dayLessons, cls.id, si);
-        const ci = formData.classInstructions?.[slotKey] || {};
-        return `Class: ${cls.name}${cls.subject ? ' (' + cls.subject + ')' : ''}\n`
-            + (lesson?.title ? `Today's lesson: ${lesson.title}\n` : '')
-            + (lesson?.notes ? `Lesson notes: ${lesson.notes}\n` : '')
-            + (ci.instructions ? `Sub instructions: ${ci.instructions}\n` : '');
-    }).join('\n');
-
-    const prompt = `Create a printable student work packet for a substitute-teacher day in a ${grade} classroom.\n`
-        + `For EACH class period below, create ${styleLabel} that a substitute can hand out with no special prep.\n`
-        + `Give every class period exactly 2 activities.\n`
-        + (specialInstructions ? `Special instructions: ${specialInstructions}\n` : '')
-        + `\nClasses today:\n${classContext}\n`
-        + `\nFormat the output as clean semantic HTML fragments only (use <h2> for each class name, <h3> for each activity title, <p>, <ol>/<li>, and simple <table> where useful). `
-        + `Do not include <html>, <head>, or <body> tags, and do not use Markdown syntax (no **, ##, backticks). `
-        + `Start each class's section with <div style="page-break-before:always;"> and close it with </div> so each class prints on its own page. `
-        + `Write for a ${grade} reading level — clear, simple, age-appropriate language and short instructions.`;
-
-    statusEl.innerHTML = '🤖 Generating student packet…';
-    stickyEl.textContent = '🤖 Generating student packet…';
-    stickyEl.classList.remove('hidden');
-    if (genBtn) genBtn.disabled = true;
-    if (printWorkBtn) printWorkBtn.disabled = true;
-
-    try {
-        let full = '';
-        await callAITextStream({
-            prompt,
-            tier: 'quality',
-            maxTokens: 16000,
-            onDelta: (_chunk, fullText) => {
-                full = fullText;
-                statusEl.innerHTML = `🤖 Generating… (${fullText.length.toLocaleString()} characters so far)`;
-            }
-        });
-
-        subDays[dateStr] = { ...subDays[dateStr], generatedPacket: full, aiStyle: styleEl?.value || null, aiInstructions: specialInstructions };
-        // v6.2.0: write the packet to the date it was generated FOR. Before,
-        // saveSubDay() read whichever date the modal showed ~2 minutes later,
-        // so opening another day meanwhile lost the packet.
-        await getYearPath().collection('subDays').doc(dateStr).set({
-            date: dateStr,
-            generatedPacket: full,
-            aiStyle: styleEl?.value || null,
-            aiInstructions: specialInstructions,
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
-        const subModal = document.getElementById('sub-day-modal');
-        if (subModal && subModal.dataset.date === dateStr && !subModal.classList.contains('hidden')) {
-            await saveSubDay();   // also keep the rest of the open form
-        }
-        updatePacketBadge(dateStr);
-        statusEl.innerHTML = '✅ Student packet ready!';
-        showToast('✅ Student packet generated and saved!');
-    } catch (e) {
-        console.error('generateSubDayStudentPacket:', e);
-        statusEl.innerHTML = '❌ ' + (e.message || 'Generation failed.');
-        showToast('❌ Could not generate packet: ' + (e.message || 'Unknown error'));
-    } finally {
-        stickyEl.classList.add('hidden');
-        if (genBtn) genBtn.disabled = false;
-        if (printWorkBtn) printWorkBtn.disabled = false;
-    }
-}
-
-// Print just the AI-generated student packet (no sub instructions), for
-// running copies to hand to students.
-function printSubDayStudentWork(dateStr) {
-    const packet = subDays[dateStr]?.generatedPacket;
-    if (!packet) {
-        showToast('No student packet generated yet — click "✨ Generate Student Packet" first.');
-        return;
-    }
-    const date = new Date(dateStr + 'T00:00:00');
-    const formatted = date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-    const win = openPrintWindow();
-    win.document.write(preparePrintDoc(`<!DOCTYPE html><html><head><meta charset="UTF-8">
-        <title>Student Work Packet — ${formatted}</title>
-        <style>
-        * { box-sizing: border-box; }
-        body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #222; margin: 0; }
-        table { display:block!important; width:100%!important; }
-        tr { display:block!important; width:100%!important; }
-        td { display:block!important; width:100%!important; border:none!important; padding:0!important; }
-        [style*="page-break-before"] { page-break-before: always !important; break-before: page !important; }
-        p, li { page-break-inside: avoid; }
-        </style></head><body>${packet}</body></html>`, {v:'0.4in',h:'0.3in'}));
-    win.document.close();
-    win.onload = () => { setTimeout(() => { win.focus(); win.print(); }, 400); };
 }
 
 

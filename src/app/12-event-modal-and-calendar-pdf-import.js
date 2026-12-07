@@ -137,7 +137,10 @@ const LIBS = {
     xlsx:  { src: 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js', ready: () => typeof XLSX !== 'undefined' },
     jszip: { src: 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', ready: () => typeof JSZip !== 'undefined' },
     // v6.9.0: QR codes for share links (qrcode-generator 1.4.4, MIT), served from plany.work
-    qrcode: { src: '/vendor/qrcode/qrcode.min.js', ready: () => typeof qrcode !== 'undefined' }
+    qrcode: { src: '/vendor/qrcode/qrcode.min.js', ready: () => typeof qrcode !== 'undefined' },
+    // v6.10.0: pdf-lib 1.17.1 (MIT), served from plany.work -- copies the real
+    // pages out of curriculum PDFs into one downloadable PDF.
+    pdflib: { src: '/vendor/pdflib/pdf-lib.min.js', ready: () => typeof PDFLib !== 'undefined' }
 };
 const _libPromises = {};
 function ensureLib(name) {

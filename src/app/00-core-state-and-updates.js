@@ -1,4 +1,4 @@
-// PLANY - Main Application v6.9.2
+// PLANY - Main Application v6.10.0
 // GENERATED FILE -- edit the feature files in src/app/ and run `npm run build`.
 // (public/js/app.js is those files joined in order; `npm test` fails if it is stale.)
 // ==================================================
@@ -256,7 +256,7 @@ function hasEffectiveAiKey() {
 // key (own or shared) is available. New AI features just get their element
 // id added to one of these two lists.
 const AI_GATED_ACCORDION_IDS = ['accord-scan', 'accord-ai-fill', 'accord-quiz', 'accord-smart-import'];
-const AI_GATED_ELEMENT_IDS = ['newsletter-year-btn', 'newsletter-month-btn', 'newsletter-week-btn', 'anchor-charts-week-btn', 'sub-ai-section', 'curgen-open-btn', 'diffgen-open-btn'];
+const AI_GATED_ELEMENT_IDS = ['newsletter-year-btn', 'newsletter-month-btn', 'newsletter-week-btn', 'anchor-charts-week-btn', 'curgen-open-btn', 'diffgen-open-btn'];
 
 function applyAiFeatureGating() {
     const unlocked = hasEffectiveAiKey();
