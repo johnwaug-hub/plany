@@ -5,7 +5,7 @@ Pushing a version tag (`v6.11.0`) makes GitHub Actions build both apps and uploa
 | App | Built on | Goes to |
 |---|---|---|
 | Android | ubuntu runner, signed AAB | Google Play **internal testing** |
-| iOS | macOS runner, Xcode cloud signing | **TestFlight** |
+| iOS | macOS 26 runner (Xcode 26), per-run distribution certificate | **TestFlight** |
 
 From there you promote a build to production in Play Console / App Store Connect yourself.
 Workflow: `.github/workflows/mobile-release.yml`. Runs and downloadable builds: https://github.com/johnwaug-hub/plany/actions
@@ -48,9 +48,10 @@ To turn a file into a base64 secret value on Windows (PowerShell), this copies i
    | `APPLE_TEAM_ID` | 10-character Team ID (developer.apple.com → Membership details) |
    | `ASC_KEY_ID` | Key ID shown next to the key |
    | `ASC_ISSUER_ID` | Issuer ID shown above the keys list |
-   | `ASC_KEY_P8_BASE64` | base64 of the `AuthKey_XXXX.p8` file |
+   | `ASC_KEY_P8_BASE64` | the full text of the `AuthKey_XXXX.p8` file (base64 of it also works) |
 
-5. After the first upload, TestFlight → add yourself as an internal tester. Builds are available about 10–15 minutes after the workflow finishes.
+5. Signing needs no Mac, iPhone or certificate file: each run uses the API key to create a temporary Apple Distribution certificate and App Store profile (`scripts/ios-signing.py`), then revokes and deletes them when it finishes.
+6. After the first upload, TestFlight → add yourself as an internal tester. Builds are available about 10–15 minutes after the workflow finishes.
 
 ### Android (Google Play)
 

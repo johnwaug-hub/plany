@@ -25,8 +25,8 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 20, cache: npm }
       - run: npm ci
       - run: npm test
@@ -45,8 +45,8 @@ jobs:
     if: github.event_name == 'push' || inputs.platforms != 'ios'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 20, cache: npm }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17, cache: gradle }
@@ -86,67 +86,162 @@ jobs:
     name: iOS → TestFlight
     needs: check
     if: github.event_name == 'push' || inputs.platforms != 'android'
-    runs-on: macos-15
+    # App Store Connect only accepts builds from Xcode 26 or later.
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20, cache: npm }
+      - uses: actions/checkout@v5
+
+      - name: Work paths
+        run: |
+          echo "ARCHIVE_PATH=$RUNNER_TEMP/Plany.xcarchive" >> "$GITHUB_ENV"
+          echo "EXPORT_PATH=$RUNNER_TEMP/export" >> "$GITHUB_ENV"
+
+      - name: Xcode version (must be 26 or later for App Store uploads)
+        run: |
+          xcodebuild -version
+          major=$(xcodebuild -version | head -1 | awk '{print $2}' | cut -d. -f1)
+          [ "$major" -ge 26 ] || { echo "::error::Xcode $major is too old; App Store Connect needs Xcode 26+"; exit 1; }
+
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm }
       - run: npm ci
       - name: Sync web app into the native project (runs pod install)
         run: npm run cap:version && npx cap sync ios
-      - name: Write App Store Connect API key
+
+      - name: App Store Connect API key
+        env:
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
         run: |
-          # xcodebuild wants an absolute path named AuthKey_<KEYID>.p8
+          # xcodebuild wants an absolute path named AuthKey_<KEYID>.p8.
+          # The secret may hold the raw .p8 text or its base64.
           mkdir -p "$RUNNER_TEMP/private_keys"
           KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_${ASC_KEY_ID}.p8"
-          # Accept either the raw .p8 text or its base64 encoding.
           if printf '%s' "$ASC_KEY_P8_BASE64" | grep -q 'BEGIN PRIVATE KEY'; then
             printf '%s\n' "$ASC_KEY_P8_BASE64" | tr -d '\r' > "$KEY_PATH"
           else
             printf '%s' "$ASC_KEY_P8_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEY_PATH" || true
           fi
-          if ! grep -q 'BEGIN PRIVATE KEY' "$KEY_PATH"; then
-            echo "::error::ASC_KEY_P8_BASE64 did not decode to a .p8 private key. Re-create the secret: paste the full text of AuthKey_<KEYID>.p8 (or its base64)."; exit 1
-          fi
+          grep -q 'BEGIN PRIVATE KEY' "$KEY_PATH" || { echo "::error::ASC_KEY_P8_BASE64 is not a .p8 private key. Paste the full text of AuthKey_<KEYID>.p8."; exit 1; }
+          chmod 600 "$KEY_PATH"
           echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+
+      # Automatic signing needs a development profile, which Apple won't issue
+      # to a team with no registered iPhone. So each run creates its own
+      # Apple Distribution certificate + App Store profile through the API key,
+      # signs manually with them, and revokes/deletes both at the end
+      # (scripts/ios-signing.py, same approach as the TDT repo).
+      - name: Signing certificate and App Store profile
         env:
-          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pyjwt cryptography
+          P12_PASSWORD=$(openssl rand -hex 16); echo "::add-mask::$P12_PASSWORD"
+          KC_PASSWORD=$(openssl rand -hex 16); echo "::add-mask::$KC_PASSWORD"
+          SIGN_DIR="$RUNNER_TEMP/signing"
+          echo "SIGN_DIR=$SIGN_DIR" >> "$GITHUB_ENV"
+          P12_PASSWORD="$P12_PASSWORD" "$RUNNER_TEMP/venv/bin/python" scripts/ios-signing.py setup "$SIGN_DIR"
+
+          KC="$RUNNER_TEMP/plany-signing.keychain-db"
+          echo "KC=$KC" >> "$GITHUB_ENV"
+          security create-keychain -p "$KC_PASSWORD" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASSWORD" "$KC"
+          security import "$SIGN_DIR/dist.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASSWORD" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC"
+
+          UUID=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['profile_uuid'])" "$SIGN_DIR/state.json")
+          for d in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$d"; cp "$SIGN_DIR/profile.mobileprovision" "$d/$UUID.mobileprovision"
+          done
+
+          # Manual signing for the App target only. Passing these on the
+          # xcodebuild command line would also hit the CocoaPods targets.
+          python3 - <<'PY'
+          p = 'ios/App/App.xcodeproj/project.pbxproj'
+          s = open(p).read()
+          old = 'CODE_SIGN_STYLE = Automatic;'
+          assert s.count(old) == 2, s.count(old)
+          s = s.replace(old, 'CODE_SIGN_STYLE = Manual;\n\t\t\t\tCODE_SIGN_IDENTITY = "Apple Distribution";\n\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "Plany CI App Store";')
+          open(p, 'w').write(s)
+          PY
+
       - name: Archive
-        working-directory: ios/App
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          set -o pipefail
           xcodebuild archive \
-            -workspace App.xcworkspace -scheme App -configuration Release \
+            -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
             -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/Plany.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$ASC_KEY_PATH" \
-            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
-            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}" \
-            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
-            CODE_SIGN_STYLE=Automatic
+            -archivePath "$ARCHIVE_PATH" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            | tee "$RUNNER_TEMP/archive.log" | grep -E '(error|warning: .*(sign|provision)|\*\* ARCHIVE)' || true
+          test -d "$ARCHIVE_PATH" || { echo "::error::Archive failed; see the ios-build-logs artifact"; exit 1; }
+
       - name: Export and upload to TestFlight
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
+          set -o pipefail
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
+          <plist version="1.0">
+          <dict>
             <key>method</key><string>app-store-connect</string>
             <key>destination</key><string>upload</string>
-            <key>teamID</key><string>${{ secrets.APPLE_TEAM_ID }}</string>
-            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict><key>work.plany.app</key><string>Plany CI App Store</string></dict>
             <key>uploadSymbols</key><true/>
             <key>manageAppVersionAndBuildNumber</key><false/>
-          </dict></plist>
+          </dict>
+          </plist>
           PLIST
+          plutil -lint "$RUNNER_TEMP/ExportOptions.plist"
           xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/Plany.xcarchive" \
+            -archivePath "$ARCHIVE_PATH" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
+            -exportPath "$EXPORT_PATH" \
             -authenticationKeyPath "$ASC_KEY_PATH" \
-            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
-            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}"
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            | tee "$RUNNER_TEMP/export.log"
+          echo "### Uploaded to App Store Connect" >> "$GITHUB_STEP_SUMMARY"
+          echo "It shows in TestFlight after Apple finishes processing (usually 5-30 minutes)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: |
+            ${{ runner.temp }}/archive.log
+            ${{ runner.temp }}/export.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Revoke the signing certificate, delete the profile
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          if [ -n "$SIGN_DIR" ] && [ -x "$RUNNER_TEMP/venv/bin/python" ]; then
+            "$RUNNER_TEMP/venv/bin/python" scripts/ios-signing.py cleanup "$SIGN_DIR"
+          fi
+          if [ -n "$KC" ]; then security delete-keychain "$KC" || true; fi
+
       - name: Remove API key
         if: always()
-        run: rm -f "$ASC_KEY_PATH"
+        run: rm -rf "$ASC_KEY_PATH" "$SIGN_DIR"
