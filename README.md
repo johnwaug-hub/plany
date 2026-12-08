@@ -1,6 +1,12 @@
-# PLANY v6.11.0 - Lesson Planning PWA
+# PLANY v6.11.1 - Lesson Planning PWA
 
 A modern lesson planning app for teachers with an 80's inspired design.
+
+## What's New in v6.11.1 - Android targets API 36 🤖
+
+- Google Play now requires target API level 36. Android `compileSdk`/`targetSdk` 35 → 36,
+  Android Gradle Plugin 8.2.1 → 8.9.1, Gradle 8.2.1 → 8.11.1, google-services 4.4.0 → 4.4.2.
+- Cloud Functions moved to the Node 22 runtime (Node 20 was decommissioned).
 
 ## What's New in v6.11.0 - Sign In Works in the Apps 🔐
 
