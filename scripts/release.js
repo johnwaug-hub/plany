@@ -17,7 +17,8 @@ if (out(`git tag --list ${tag}`)) { console.error(`${tag} already exists. Bump t
 if (out('git rev-parse --abbrev-ref HEAD') !== 'main') { console.error('Release from the main branch.'); process.exit(1); }
 
 run('npm test');
-run('firebase deploy --only hosting --project plany-waugs');
+// v6.11.0: deleteAccount must exist before hosting rewrites to it.
+run('firebase deploy --only functions:deleteAccount,hosting --project plany-waugs');
 if (out('git status --porcelain')) {
     run('git add -A');
     run(`git commit -m "${tag}"`);

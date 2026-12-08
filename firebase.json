@@ -16,6 +16,10 @@
         "function": "aiProxy"
       },
       {
+        "source": "/api/delete-account",
+        "function": "deleteAccount"
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }

@@ -189,3 +189,91 @@ exports.aiProxy = functions
             res.status(502).json({ error: { message: 'AI provider unreachable from the server: ' + e.message } });
         }
     });
+
+// ==================== ACCOUNT DELETION (v6.11.0) ====================
+// App Store guideline 5.1.1(v): accounts made in the app must be deletable
+// from the app. The client calls POST /api/delete-account with its Firebase
+// ID token and {confirm: "DELETE"}. This removes, for that uid only:
+//   users/{uid} and everything under it (recursiveDelete), Storage files under
+//   users/{uid}/, the uid's records in the shared top-level collections, the
+//   uid from friends' lists, and finally the Auth account itself.
+async function deleteWhere(db, collection, field, uid) {
+    const snap = await db.collection(collection).where(field, '==', uid).get();
+    await Promise.all(snap.docs.map(d => d.ref.delete()));
+    return snap.size;
+}
+
+exports.deleteAccount = functions
+    .runWith({ timeoutSeconds: 300, memory: '512MB', maxInstances: 5 })
+    .https.onRequest(async (req, res) => {
+        const origin = req.get('origin') || '';
+        if (origin && !AI_ALLOWED_ORIGINS.includes(origin)) {
+            res.status(403).json({ error: 'origin_not_allowed' });
+            return;
+        }
+        if (origin) { res.set('Access-Control-Allow-Origin', origin); res.set('Vary', 'Origin'); }
+        res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.set('Cache-Control', 'no-store');
+        if (req.method === 'OPTIONS') { res.status(204).send(''); return; }
+        if (req.method !== 'POST') { res.status(405).json({ error: 'method_not_allowed' }); return; }
+
+        const m = (req.get('authorization') || '').match(/^Bearer (.+)$/);
+        if (!m) { res.status(401).json({ error: 'not_signed_in' }); return; }
+        let decoded;
+        try {
+            decoded = await admin.auth().verifyIdToken(m[1], true);
+        } catch (e) {
+            res.status(401).json({ error: 'not_signed_in' });
+            return;
+        }
+        if (!req.body || req.body.confirm !== 'DELETE') {
+            res.status(400).json({ error: 'confirmation_required' });
+            return;
+        }
+        // Require a sign-in within the last 15 minutes, like Firebase's own
+        // "recent login" rule for deleting accounts.
+        const authAgeSec = Math.floor(Date.now() / 1000) - (decoded.auth_time || 0);
+        if (authAgeSec > 15 * 60) {
+            res.status(403).json({ error: 'requires_recent_login' });
+            return;
+        }
+
+        const uid = decoded.uid;
+        const db = admin.firestore();
+        const report = {};
+        try {
+            // Remove this user from friends' lists before their own tree goes.
+            const friends = await db.collection('users').doc(uid).collection('friends').get();
+            await Promise.all(friends.docs.map(f =>
+                db.collection('users').doc(f.id).collection('friends').doc(uid).delete().catch(() => {})));
+            report.friendLinks = friends.size;
+
+            report.friendRequests = (await deleteWhere(db, 'friendRequests', 'fromUid', uid))
+                                  + (await deleteWhere(db, 'friendRequests', 'toUid', uid));
+            report.sharedLessons = (await deleteWhere(db, 'sharedLessons', 'fromUid', uid))
+                                 + (await deleteWhere(db, 'sharedLessons', 'toUid', uid));
+            report.sharedCurriculum = (await deleteWhere(db, 'sharedCurriculum', 'ownerUid', uid))
+                                    + (await deleteWhere(db, 'sharedCurriculum', 'fromUid', uid));
+            report.principalLinks = (await deleteWhere(db, 'principalLinks', 'teacherUid', uid))
+                                  + (await deleteWhere(db, 'principalLinks', 'principalUid', uid));
+            report.principalComments = (await deleteWhere(db, 'principalComments', 'teacherUid', uid))
+                                     + (await deleteWhere(db, 'principalComments', 'principalUid', uid));
+            report.publicShares = await deleteWhere(db, 'publicShares', 'ownerUid', uid);
+            report.apiKeyGrants = await deleteWhere(db, 'apiKeyGrants', 'ownerUid', uid);
+            report.clientErrors = await deleteWhere(db, 'clientErrors', 'uid', uid);
+            await db.collection('apiKeyShares').doc(uid).delete().catch(() => {});
+            await db.collection('aiKeys').doc(uid).delete().catch(() => {});
+
+            await db.recursiveDelete(db.collection('users').doc(uid));
+
+            await admin.storage().bucket().deleteFiles({ prefix: `users/${uid}/` }).catch(() => {});
+
+            await admin.auth().deleteUser(uid);
+            console.log('deleteAccount', uid, JSON.stringify(report));
+            res.json({ ok: true });
+        } catch (e) {
+            console.error('deleteAccount failed', uid, e);
+            res.status(500).json({ error: 'delete_failed' });
+        }
+    });

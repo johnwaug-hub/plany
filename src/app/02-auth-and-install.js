@@ -317,3 +317,52 @@ function signOutAndClear() {
 elements.logoutBtn.addEventListener('click', signOutAndClear);
 elements.logoutBtnSettings?.addEventListener('click', signOutAndClear);
 
+// ==================== DELETE ACCOUNT (v6.11.0) ====================
+// App Store guideline 5.1.1(v). The deleteAccount Cloud Function removes the
+// user's whole Firestore tree, uploaded files, shared records and the login.
+// It requires a sign-in within the last 15 minutes.
+const DELETE_ACCOUNT_URL = nativePlatform() ? 'https://plany.work/api/delete-account' : '/api/delete-account';
+async function deleteMyAccount() {
+    const user = auth.currentUser;
+    if (!user) return;
+    const btn = document.getElementById('delete-account-btn');
+    const first = await planyConfirm(
+        'Delete your Plany account?\n\nThis permanently deletes your account and everything in it: classes, lessons, ' +
+        'calendar, students, sub days, curriculum files and shared links. This cannot be undone.\n\n' +
+        'Tip: download a backup first from Data Export & Backup.',
+        { title: 'Delete account', okText: 'Continue', danger: true });
+    if (!first) return;
+    const second = await planyConfirm('Last check: delete ' + (user.email || 'this account') + ' and all of its data forever?',
+        { title: 'Delete account', okText: 'Delete forever', danger: true });
+    if (!second) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Deleting…'; }
+    try {
+        const token = await user.getIdToken(true);
+        const resp = await fetch(DELETE_ACCOUNT_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+            body: JSON.stringify({ confirm: 'DELETE' })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok) {
+            clearAccountSecrets();
+            try { sessionStorage.clear(); } catch (_) {}
+            try { localStorage.clear(); } catch (_) {}
+            await auth.signOut().catch(() => {});
+            await planyAlert('Your Plany account and all of its data have been deleted.', { title: 'Account deleted' });
+            return;
+        }
+        if (data.error === 'requires_recent_login') {
+            await planyAlert('For your security, please sign out, sign back in, and then tap Delete Account again.', { title: 'Sign in again' });
+        } else {
+            await planyAlert('Your account could not be deleted right now. Check your connection and try again, or email johnwaug@gmail.com.', { title: 'Not deleted' });
+        }
+    } catch (e) {
+        console.error('Delete account failed:', e);
+        await planyAlert('Your account could not be deleted right now. Check your connection and try again, or email johnwaug@gmail.com.', { title: 'Not deleted' });
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Delete Account'; }
+    }
+}
+document.getElementById('delete-account-btn')?.addEventListener('click', deleteMyAccount);
+

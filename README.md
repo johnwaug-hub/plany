@@ -11,6 +11,7 @@ A modern lesson planning app for teachers with an 80's inspired design.
   only in the iOS app.
 - Native setup: `@capacitor-firebase/authentication` 6.3.1 (Google + Apple, `skipNativeAuth`), Sign in
   with Apple entitlement, GoogleService-Info.plist / google-services.json wired into the native projects.
+- **Delete Account** (App Store 5.1.1(v)): Profile → Delete Account, with two confirmations, calls the new `deleteAccount` Cloud Function (`/api/delete-account`). It removes the user's Firestore tree, Storage files, shared and friend records, and the Auth login. Requires a sign-in within 15 minutes. Privacy and support pages updated.
 
 ## What's New in v6.10.0 - Faster Page Picker, One Pages PDF ⬇️
 
