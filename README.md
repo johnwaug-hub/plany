@@ -1,6 +1,16 @@
-# PLANY v6.10.0 - Lesson Planning PWA
+# PLANY v6.11.0 - Lesson Planning PWA
 
 A modern lesson planning app for teachers with an 80's inspired design.
+
+## What's New in v6.11.0 - Sign In Works in the Apps 🔐
+
+- **Fix: "Continue with Google" now works in the iPhone, iPad and Android apps.** Google blocks its
+  sign-in popup inside apps, so the apps now use the phone's own Google sign-in and hand the result to
+  Plany. The website is unchanged.
+- **New: Sign in with Apple in the iOS app.** Required by the App Store alongside Google sign-in; shown
+  only in the iOS app.
+- Native setup: `@capacitor-firebase/authentication` 6.3.1 (Google + Apple, `skipNativeAuth`), Sign in
+  with Apple entitlement, GoogleService-Info.plist / google-services.json wired into the native projects.
 
 ## What's New in v6.10.0 - Faster Page Picker, One Pages PDF ⬇️
 

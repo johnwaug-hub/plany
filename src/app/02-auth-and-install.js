@@ -62,21 +62,74 @@ auth.onAuthStateChanged(async (user) => {
     }
 });
 
-// Google Sign In
+// ==================== SIGN-IN: GOOGLE + APPLE ====================
+// v6.11.0: inside the iOS/Android apps Google blocks its sign-in popup
+// ("disallowed_useragent"), so the apps sign in natively through the
+// @capacitor-firebase/authentication plugin (skipNativeAuth: true) and hand
+// the returned token to the web Firebase SDK with signInWithCredential. The
+// website keeps the popup. Sign in with Apple is offered in the iOS app
+// (App Store guideline 4.8 requires it next to Google sign-in).
+function nativePlatform() {
+    const cap = window.Capacitor;
+    return (cap && cap.isNativePlatform && cap.isNativePlatform()) ? cap.getPlatform() : null;
+}
+function nativeAuthPlugin() {
+    const cap = window.Capacitor;
+    if (!cap) return null;
+    if (cap.Plugins && cap.Plugins.FirebaseAuthentication) return cap.Plugins.FirebaseAuthentication;
+    return cap.registerPlugin ? cap.registerPlugin('FirebaseAuthentication') : null;
+}
+// The user closing the native sheet isn't an error worth showing.
+function isSignInCancel(error) {
+    const msg = String((error && (error.code || error.message)) || '').toLowerCase();
+    return /cancel|12501|1001|popup-closed/.test(msg);
+}
+
 async function signInWithGoogle() {
     try {
+        if (nativePlatform()) {
+            const plugin = nativeAuthPlugin();
+            if (!plugin) throw new Error('Native sign-in plugin unavailable');
+            const result = await plugin.signInWithGoogle();
+            const idToken = result && result.credential && result.credential.idToken;
+            const accessToken = result && result.credential && result.credential.accessToken;
+            if (!idToken && !accessToken) throw new Error('Google sign-in returned no token');
+            await auth.signInWithCredential(firebase.auth.GoogleAuthProvider.credential(idToken || null, accessToken || null));
+            return;   // onAuthStateChanged handles the rest
+        }
         const provider = new firebase.auth.GoogleAuthProvider();
         provider.addScope('profile');
         provider.addScope('email');
         provider.setCustomParameters({
             prompt: 'select_account'
         });
-        
-        const result = await auth.signInWithPopup(provider);
+        await auth.signInWithPopup(provider);
         // onAuthStateChanged will handle the rest
     } catch (error) {
+        if (isSignInCancel(error)) return;
         console.error('Sign-in error:', error);
-        
+        showAuthError(friendlyAuthError(error));
+    }
+}
+
+async function signInWithApple() {
+    try {
+        const plugin = nativeAuthPlugin();
+        if (!plugin) throw new Error('Native sign-in plugin unavailable');
+        const result = await plugin.signInWithApple({ skipNativeAuth: true });
+        const cred = result && result.credential;
+        if (!cred || !cred.idToken) throw new Error('Apple sign-in returned no token');
+        const provider = new firebase.auth.OAuthProvider('apple.com');
+        const userCred = await auth.signInWithCredential(provider.credential({ idToken: cred.idToken, rawNonce: cred.nonce }));
+        // Apple only shares the name on the very first sign-in; keep it.
+        const u = userCred && userCred.user;
+        const given = (result.additionalUserInfo && result.additionalUserInfo.profile && result.additionalUserInfo.profile.givenName) || '';
+        const family = (result.additionalUserInfo && result.additionalUserInfo.profile && result.additionalUserInfo.profile.familyName) || '';
+        const fullName = (result.user && result.user.displayName) || [given, family].filter(Boolean).join(' ');
+        if (u && !u.displayName && fullName) await u.updateProfile({ displayName: fullName }).catch(() => {});
+    } catch (error) {
+        if (isSignInCancel(error)) return;
+        console.error('Apple sign-in error:', error);
         showAuthError(friendlyAuthError(error));
     }
 }
@@ -92,6 +145,15 @@ try {
     if (elements.googleRegisterBtn) {
         elements.googleRegisterBtn.addEventListener('click', () => {
             signInWithGoogle();
+        });
+    }
+    // Sign in with Apple: iOS app only.
+    if (nativePlatform() === 'ios') {
+        ['apple-login-btn', 'apple-register-btn'].forEach(id => {
+            const btn = document.getElementById(id);
+            if (!btn) return;
+            btn.classList.remove('hidden');
+            btn.addEventListener('click', () => signInWithApple());
         });
     }
 } catch(e) {
@@ -155,7 +217,9 @@ function friendlyAuthError(error) {
         'auth/popup-closed-by-user':    'Sign-in was cancelled.',
         'auth/popup-blocked':           'Your browser blocked the sign-in window. Allow pop-ups for plany.work and try again.',
         'auth/unauthorized-domain':     'Sign-in isn\'t allowed from this address. Open Plany at plany.work.',
-        'auth/missing-email':           'Enter your email address first.'
+        'auth/missing-email':           'Enter your email address first.',
+        'auth/account-exists-with-different-credential': 'That email already has a Plany account with a different sign-in. Sign in the way you did before (Google or email).',
+        'auth/operation-not-allowed':   'That sign-in option isn\'t turned on yet. Use email and password for now.'
     };
     return map[code] || 'Something went wrong signing in. Please try again.';
 }

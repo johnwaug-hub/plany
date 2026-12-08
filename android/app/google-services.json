@@ -1,0 +1,62 @@
+{
+  "project_info": {
+    "project_number": "197671183385",
+    "project_id": "plany-waugs",
+    "storage_bucket": "plany-waugs.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:197671183385:android:c4456cc0cb1657f4adb688",
+        "android_client_info": {
+          "package_name": "work.plany.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "197671183385-p4pbqo2jk7fhotoovujqq0m4u0nhka9c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "work.plany.app",
+            "certificate_hash": "c45965ab85b8a15f352621efa3669d89c545417b"
+          }
+        },
+        {
+          "client_id": "197671183385-th3dqru2enlictdmaqvblroc71ocsjnu.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "work.plany.app",
+            "certificate_hash": "2f80642f4a5fbbb50703900e4dd137b525aee1bf"
+          }
+        },
+        {
+          "client_id": "197671183385-nelgqu2i1bssmjh4bnesfke11gt6oe6m.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBKDpZP5fGGUNsMa4f0n_VX5kmiVFJbCPI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "197671183385-nelgqu2i1bssmjh4bnesfke11gt6oe6m.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "197671183385-h62sv48otk22gcj1er5osg6s48vs5mm1.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "work.plany.app"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
