@@ -2,7 +2,7 @@
   "name": "plany-functions",
   "description": "Cloud Functions for Plany (AI proxy)",
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "index.js",
   "private": true,
