@@ -76,7 +76,7 @@ jobs:
           packageName: work.plany.app
           releaseFiles: android/app/build/outputs/bundle/release/app-release.aab
           releaseName: ${{ needs.check.outputs.version }}
-          track: internal
+          tracks: internal
           # 'draft' until the app has passed its first Play review, then set the
           # repo variable PLAY_RELEASE_STATUS to 'completed' so builds go live
           # to internal testers automatically.
