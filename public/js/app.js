@@ -1,4 +1,4 @@
-// PLANY - Main Application v6.11.1
+// PLANY - Main Application v6.11.2
 // GENERATED FILE -- edit the feature files in src/app/ and run `npm run build`.
 // (public/js/app.js is those files joined in order; `npm test` fails if it is stale.)
 // ==================================================
@@ -493,7 +493,9 @@ async function grantKeyAccess() {
 
         if (email === (currentUser.email || '').toLowerCase()) { if (statusEl) statusEl.textContent = '❌ You can\'t share with yourself.'; return; }
 
-        await syncMySharedKeyDoc();
+        // v6.11.2: sharing only needs the backup to EXIST; it must never replace
+        // it with whatever key this device holds (that may be an old one).
+        await ensureAiKeyCloudBackup();
 
         const grantId = currentUser.uid + '_' + email;
         await db.collection('apiKeyGrants').doc(grantId).set({
@@ -2671,6 +2673,9 @@ function renderDayView() {
     }
 
     // ── Sub Day banner ──────────────────────────────────
+    // v6.11.2: the toolbar button edits the packet once one exists
+    const _subBtn = document.getElementById('day-view-sub-btn');
+    if (_subBtn) _subBtn.textContent = subDays[dateStr] ? '\u{1F64B} Edit Sub Day' : '\u{1F64B} Create Sub Day';
     if (subDays[dateStr]?.isSubDay === true) {
         const sub = document.createElement('div');
         sub.className = 'day-view-section sub-day-banner';
@@ -10992,22 +10997,70 @@ function loadAiSettings() {
             applyAiFeatureGating();
         });
 
-        saveBtn?.addEventListener('click', () => {
+        // v6.11.2: Save Key checks the key with the provider BEFORE saving it.
+        // A rejected key is never saved here or in the account backup (the
+        // backup is what every other device restores from), and an empty box
+        // no longer silently wipes the key that is already saved.
+        let saving = false;
+        saveBtn?.addEventListener('click', async () => {
+            if (saving) return;
+            const providerId = aiSettings.provider;
+            const provider = AI_PROVIDERS[providerId] || AI_PROVIDERS.anthropic;
             const typed = keyEl ? keyEl.value.trim() : '';
-            if (typed && !aiKeyLooksValid(aiSettings.provider, typed)) {
-                const provider = AI_PROVIDERS[aiSettings.provider] || AI_PROVIDERS.anthropic;
+            const flashSaved = (text) => {
+                const msg = document.getElementById('ai-settings-saved-msg');
+                if (msg) { msg.textContent = text || '✓ Saved'; msg.style.display = 'inline'; setTimeout(() => { msg.style.display = 'none'; }, 4000); }
+            };
+
+            if (!typed) {
+                if (!aiSettings.apiKey) { showToast('Paste your API key first, then click Save Key.'); return; }
+                const ok = await planyConfirm(`Remove your ${provider.label} key from this device? AI features will turn off here until you add a key again. (Your other devices keep theirs.)`,
+                    { title: 'Remove AI key', okText: 'Remove key', danger: true });
+                if (!ok) { if (keyEl) keyEl.value = aiSettings.apiKey; updateKeyStatus(); return; }
+                aiSettings.apiKey = '';
+                updateKeyStatus(); updateYearChecklist(); applyAiFeatureGating();
+                flashSaved('✓ Key removed from this device');
+                return;
+            }
+            if (!aiKeyLooksValid(providerId, typed)) {
                 showToast(`⚠️ That doesn't look like a ${provider.label} key — not saved. (If your browser autofilled a password here, clear it and paste your key.)`);
                 if (keyEl) keyEl.value = aiSettings.apiKey;
                 updateKeyStatus();
                 return;
             }
-            if (keyEl) aiSettings.apiKey = typed;
-            updateKeyStatus();
-            updateYearChecklist();
-            syncMySharedKeyDoc();
+
+            saving = true;
+            const label = saveBtn.textContent;
+            saveBtn.disabled = true; saveBtn.textContent = '⏳ Checking key…';
+            let verdict = 'unknown';
+            try {
+                const resp = await _aiRequestOnce(providerId, typed, {
+                    model: provider.models.fast, max_tokens: 16,
+                    messages: [{ role: 'user', content: 'Reply with OK.' }]
+                });
+                if (resp.ok) verdict = 'ok';
+                else {
+                    const body = await resp.json().catch(() => null);
+                    const e = body && body.error;
+                    const rejected = (resp.status === 401 || resp.status === 403) && e && typeof e === 'object' &&
+                        (e.type === 'authentication_error' || e.type === 'permission_error' || e.code === 'invalid_api_key' || /api key/i.test(e.message || ''));
+                    verdict = rejected ? 'rejected' : 'unknown';
+                }
+            } catch (_) { verdict = 'unknown'; }
+            saveBtn.disabled = false; saveBtn.textContent = label; saving = false;
+
+            if (verdict === 'rejected') {
+                await planyAlert(`${provider.label} rejected that key, so it was NOT saved. Check that you copied the whole key, and that it is still active at ${provider.signupUrl.replace(/^https?:\/\//, '')}.`, { title: 'Key not accepted' });
+                if (keyEl) keyEl.value = aiSettings.apiKey;
+                updateKeyStatus();
+                return;
+            }
+            aiSettings.apiKey = typed;
+            updateKeyStatus(); updateYearChecklist();
+            await syncMySharedKeyDoc();   // account backup -> every other device picks this key up
             applyAiFeatureGating();
-            const msg = document.getElementById('ai-settings-saved-msg');
-            if (msg) { msg.style.display = 'inline'; setTimeout(() => { msg.style.display = 'none'; }, 2500); }
+            if (statusEl && verdict === 'ok') { statusEl.textContent = '✅'; statusEl.title = 'Key works — checked with ' + provider.label; }
+            flashSaved(verdict === 'ok' ? '✓ Key works and is saved on all your devices' : '✓ Saved (couldn\'t check it with ' + provider.label + ' right now)');
         });
 
         toggleBtn?.addEventListener('click', () => {

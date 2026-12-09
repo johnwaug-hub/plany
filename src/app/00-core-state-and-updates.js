@@ -1,4 +1,4 @@
-// PLANY - Main Application v6.11.1
+// PLANY - Main Application v6.11.2
 // GENERATED FILE -- edit the feature files in src/app/ and run `npm run build`.
 // (public/js/app.js is those files joined in order; `npm test` fails if it is stale.)
 // ==================================================
@@ -493,7 +493,9 @@ async function grantKeyAccess() {
 
         if (email === (currentUser.email || '').toLowerCase()) { if (statusEl) statusEl.textContent = '❌ You can\'t share with yourself.'; return; }
 
-        await syncMySharedKeyDoc();
+        // v6.11.2: sharing only needs the backup to EXIST; it must never replace
+        // it with whatever key this device holds (that may be an old one).
+        await ensureAiKeyCloudBackup();
 
         const grantId = currentUser.uid + '_' + email;
         await db.collection('apiKeyGrants').doc(grantId).set({

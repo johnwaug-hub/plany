@@ -1,6 +1,18 @@
-# PLANY v6.11.1 - Lesson Planning PWA
+# PLANY v6.11.2 - Lesson Planning PWA
 
 A modern lesson planning app for teachers with an 80's inspired design.
+
+## What's New in v6.11.2 - Safer AI key saving 🔑
+
+- **Save Key now checks the key with the provider first.** A key Anthropic (or OpenAI/Gemini)
+  rejects is not saved, and never reaches the account backup that other devices restore from.
+  A good key shows "✓ Key works and is saved on all your devices".
+- **An empty key box no longer wipes your key.** Clicking Save Key with the box empty now asks
+  before removing the key from that device.
+- **Sharing your key no longer overwrites your backup** with whatever key the current device holds.
+- **Day view:** the sub day button reads "Edit Sub Day" once that day has a packet.
+- Android: minSdk 24 (Play automatic protection); CI makes `gradlew` executable; restored the
+  missing closing brace in `android/app/build.gradle`.
 
 ## What's New in v6.11.1 - Android targets API 36 🤖
 

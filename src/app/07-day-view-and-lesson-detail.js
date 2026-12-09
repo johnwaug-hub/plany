@@ -44,6 +44,9 @@ function renderDayView() {
     }
 
     // ── Sub Day banner ──────────────────────────────────
+    // v6.11.2: the toolbar button edits the packet once one exists
+    const _subBtn = document.getElementById('day-view-sub-btn');
+    if (_subBtn) _subBtn.textContent = subDays[dateStr] ? '\u{1F64B} Edit Sub Day' : '\u{1F64B} Create Sub Day';
     if (subDays[dateStr]?.isSubDay === true) {
         const sub = document.createElement('div');
         sub.className = 'day-view-section sub-day-banner';
