@@ -1,5 +1,5 @@
-// PLANY Service Worker - v6.11.2
-const CACHE_NAME = 'plany-v6.11.2';
+// PLANY Service Worker - v6.11.3
+const CACHE_NAME = 'plany-v6.11.3';
 const STATIC_ASSETS = [
     '/',
     '/index.html',

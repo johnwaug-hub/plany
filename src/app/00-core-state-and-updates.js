@@ -1,4 +1,4 @@
-// PLANY - Main Application v6.11.2
+// PLANY - Main Application v6.11.3
 // GENERATED FILE -- edit the feature files in src/app/ and run `npm run build`.
 // (public/js/app.js is those files joined in order; `npm test` fails if it is stale.)
 // ==================================================

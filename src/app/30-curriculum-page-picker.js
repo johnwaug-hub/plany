@@ -311,7 +311,7 @@ async function renderPdfPagesByNumber(url, pageNums) {
         for (const p of pageNums) {
             if (p < 1 || p > pdf.numPages) continue;
             const page = await pdf.getPage(p);
-            const viewport = page.getViewport({ scale: 1.6 });
+            const viewport = page.getViewport({ scale: 2 });   // v6.11.3: sharper picture pages
             const canvas = document.createElement('canvas');
             canvas.width = viewport.width;
             canvas.height = viewport.height;
@@ -405,6 +405,10 @@ async function printPickedPagesPacket(groups, title) {
                 try { buf = await getPdfBytes(doc); } catch (e) { skipped += (s.pages || []).length; continue; }
                 try {
                     const src = await PDFDocument.load(buf.slice(0), { ignoreEncryption: true });
+                    // v6.11.3: pdf-lib can't decrypt. Copying pages out of a locked
+                    // (encrypted) publisher PDF gave BLANK pages, so locked files
+                    // go straight to picture pages, which pdf.js renders fine.
+                    if (src.isEncrypted) throw new Error('PDF is encrypted');
                     const idx = (s.pages || []).filter(p => p >= 1 && p <= src.getPageCount()).map(p => p - 1);
                     const copied = await out.copyPages(src, idx);
                     copied.forEach(pg => out.addPage(pg));

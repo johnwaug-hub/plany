@@ -1,6 +1,13 @@
-# PLANY v6.11.2 - Lesson Planning PWA
+# PLANY v6.11.3 - Lesson Planning PWA
 
 A modern lesson planning app for teachers with an 80's inspired design.
+
+## What's New in v6.11.3 - Sub day pages PDF no longer blank 📄
+
+- **Fix: "Download PDF pages" in a sub day packet gave blank pages** for locked (encrypted)
+  publisher PDFs. pdf-lib can't decrypt, so pages copied out of those files came out empty.
+  Locked PDFs now become sharp picture pages instead; unlocked PDFs still copy as real pages.
+- Picture pages render at a higher resolution (2x instead of 1.6x).
 
 ## What's New in v6.11.2 - Safer AI key saving 🔑
 
